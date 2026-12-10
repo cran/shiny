@@ -1,4 +1,4 @@
-/*! shiny 1.15.0 | (c) 2012-2026 Posit Software, PBC. | License: MIT + file LICENSE */
+/*! shiny 1.16.0 | (c) 2012-2026 Posit Software, PBC. | License: MIT + file LICENSE */
 "use strict";
 (() => {
   var __create = Object.create;
@@ -1787,7 +1787,10 @@
       );
     }
     onFile(file, cont) {
-      this.onProgress(file, 0);
+      this.onProgress(
+        file,
+        this.totalBytes > 0 ? this.progressBytes / this.totalBytes : 0
+      );
       import_jquery13.default.ajax(this.uploadUrl, {
         type: "POST",
         cache: false,
@@ -1797,7 +1800,7 @@
           const xhrVal = import_jquery13.default.ajaxSettings.xhr();
           if (xhrVal.upload) {
             xhrVal.upload.onprogress = (e4) => {
-              if (e4.lengthComputable) {
+              if (e4.lengthComputable && this.totalBytes > 0) {
                 this.onProgress(
                   file,
                   (this.progressBytes + e4.loaded) / this.totalBytes
@@ -2220,6 +2223,8 @@
       if (hasDefinedProperty(data, "min")) el.min = data.min ?? "";
       if (hasDefinedProperty(data, "max")) el.max = data.max ?? "";
       if (hasDefinedProperty(data, "step")) el.step = data.step ?? "";
+      if (hasDefinedProperty(data, "placeholder"))
+        el.placeholder = data.placeholder ?? "";
       await updateLabel(data.label, getLabelNode4(el));
       (0, import_jquery16.default)(el).trigger("change");
     }
@@ -2229,7 +2234,8 @@
         value: this.getValue(el),
         min: Number(el.min),
         max: Number(el.max),
-        step: Number(el.step)
+        step: Number(el.step),
+        placeholder: el.placeholder
       };
     }
   };
@@ -3097,14 +3103,13 @@
     "click.shinyDownloadLink",
     "a.shiny-download-link",
     function(e4) {
-      const el = e4.currentTarget;
-      if (el.classList.contains("disabled") || !el.getAttribute("href")) {
+      if (this.classList.contains("disabled") || !this.getAttribute("href")) {
         e4.preventDefault();
         return;
       }
       const evt = import_jquery25.default.Event("shiny:filedownload");
-      evt.name = el.id;
-      evt.href = el.href;
+      evt.name = this.id;
+      evt.href = this.href;
       (0, import_jquery25.default)(document).trigger(evt);
       return;
       e4;
@@ -5000,7 +5005,8 @@
         position: fixed;
         top: var(--space-1);
         right: var(--space-1);
-        z-index: 1000;
+        /* Keep the console controls above Bootstrap fixed headers. */
+        z-index: 1100;
 
         display: flex;
         flex-direction: column;
@@ -6162,6 +6168,14 @@ ${duplicateIdMsg}`;
       this.outputStates = /* @__PURE__ */ new Map();
       this.changedOutputs = /* @__PURE__ */ new Map();
     }
+    // Mark the outputs listed in a new session's `init` message. The server reads
+    // `init` before running any app code, so by the end of its first round it has
+    // started every one of these it's going to compute; the rest are unscheduled.
+    markInitial(names) {
+      for (const name of names) {
+        __privateMethod(this, _OutputProgressReporter_instances, setState_fn).call(this, name, "initial" /* Initial */);
+      }
+    }
     // Returns whether the output is recalculating or not.
     isRecalculating(name) {
       const state = __privateMethod(this, _OutputProgressReporter_instances, getState_fn).call(this, name);
@@ -6197,6 +6211,7 @@ ${duplicateIdMsg}`;
       switch (state) {
         case "initial" /* Initial */:
         case "invalidated" /* Invalidated */:
+        case "unscheduled" /* Unscheduled */:
           __privateMethod(this, _OutputProgressReporter_instances, setState_fn).call(this, name, "running" /* Running */);
           break;
         default:
@@ -6231,6 +6246,10 @@ ${duplicateIdMsg}`;
         case "idle" /* Idle */:
           __privateMethod(this, _OutputProgressReporter_instances, setState_fn).call(this, name, "cancel" /* Cancel */);
           break;
+        case "initial" /* Initial */:
+          __privateMethod(this, _OutputProgressReporter_instances, setState_fn).call(this, name, "unscheduled" /* Unscheduled */);
+          break;
+        case "unscheduled" /* Unscheduled */:
         case "value" /* Value */:
         case "error" /* Error */:
         case "cancel" /* Cancel */:
@@ -6266,6 +6285,7 @@ ${duplicateIdMsg}`;
         case "cancel" /* Cancel */:
         case "persistent" /* Persistent */:
         case "idle" /* Idle */:
+        case "unscheduled" /* Unscheduled */:
           __privateMethod(this, _OutputProgressReporter_instances, setState_fn).call(this, id, "invalidated" /* Invalidated */);
           break;
         default:
@@ -6292,7 +6312,7 @@ ${duplicateIdMsg}`;
     }
   };
   getState_fn = function(name) {
-    return this.outputStates.get(name) ?? "initial" /* Initial */;
+    return this.outputStates.get(name) ?? "unscheduled" /* Unscheduled */;
   };
   setState_fn = function(name, state) {
     const oldRecalc = this.isRecalculating(name);
@@ -6503,6 +6523,8 @@ ${duplicateIdMsg}`;
     connect(initialInput) {
       if (this.$socket)
         throw "Connect was already called on this application object";
+      this.$outputProgress.markInitial(Object.keys(this.$bindings));
+      this._updateProgress();
       this.$socket = this.createSocket();
       this.$initialInput = initialInput;
       import_jquery39.default.extend(this.$inputValues, initialInput);
@@ -6516,6 +6538,8 @@ ${duplicateIdMsg}`;
       if (this.isConnected())
         throw "Attempted to reconnect, but already connected.";
       this.$outputProgress.reset();
+      this.$outputProgress.markInitial(Object.keys(this.$bindings));
+      this._updateProgress();
       this.$socket = this.createSocket();
       this.$initialInput = import_jquery39.default.extend({}, this.$inputValues);
       this.$updateConditionals();
@@ -6851,11 +6875,8 @@ ${duplicateIdMsg}`;
       }
     }
     // Call showProgress() on any output bindings that have changed their
-    // recalculating status since the last call to takeChanges().
-    // Note that we only need to call this function when a "flush" (i.e. "values")
-    // message or a "progress" message is received since these are the only
-    // two types of messages that can change the recalculating status. For more,
-    // see the state machine diagram in outputProgress.ts.
+    // recalculating status since the last call to takeChanges(). See the state
+    // machine diagram in outputProgress.ts for what changes that status.
     _updateProgress() {
       const changed = this.$outputProgress.takeChanges();
       for (const [name, recalculating] of changed.entries()) {
@@ -7007,6 +7028,7 @@ ${duplicateIdMsg}`;
               (0, import_jquery39.default)().trigger("shiny:" + message.status);
             }
           }
+          this._updateProgress();
         }
       );
       addMessageHandler("reload", (message) => {
@@ -7295,7 +7317,7 @@ ${duplicateIdMsg}`;
   // srcts/src/shiny/index.ts
   var ShinyClass = class {
     constructor() {
-      this.version = "1.15.0";
+      this.version = "1.16.0";
       const { inputBindings, fileInputBinding: fileInputBinding2 } = initInputBindings();
       const { outputBindings } = initOutputBindings();
       setFileInputBinding(fileInputBinding2);
@@ -7502,6 +7524,7 @@ ${duplicateIdMsg}`;
         const id = getIdFromEl(el);
         if (!id) return;
         const hidden = !isVisible(el);
+        el.classList.toggle("shiny-output-hidden", hidden);
         if (hidden) {
           visibleOutputs.delete(id);
         } else {

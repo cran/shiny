@@ -226,7 +226,7 @@ staticHandler <- function(root) {
       return(NULL)
 
     content.type <- getContentType(abs.path)
-    response.content <- readBin(abs.path, 'raw', n=file.info(abs.path)$size)
+    response.content <- readBin(abs.path, 'raw', n=file.size(abs.path))
     return(httpResponse(200, content.type, response.content))
   })
 }
@@ -309,6 +309,16 @@ HandlerManager <- R6Class("HandlerManager",
     createHttpuvApp = function() {
       list(
         onHeaders = function(req) {
+          if (isWebSocketUpgrade(req)) {
+            action <- wsHandshakeOriginAction(req)
+            if (action != "allow") {
+              logCrossOriginOnce(req, action)
+            }
+            if (action == "reject") {
+              return(wsOriginRejectedResponse())
+            }
+          }
+
           maxSize <- getOption('shiny.maxRequestSize') %||% (5 * 1024 * 1024)
           if (maxSize <= 0)
             return(NULL)
@@ -362,6 +372,13 @@ HandlerManager <- R6Class("HandlerManager",
           loadSharedSecret()
         ),
         onWSOpen = function(ws) {
+          # httpuv (as of 1.6.17) completes the upgrade even after onHeaders
+          # has answered it with a 403, so a rejected handshake also has to
+          # be stopped here, before a handler can start a session for it.
+          if (wsHandshakeOriginAction(ws$request) == "reject") {
+            ws$close()
+            return(TRUE)
+          }
           return(wsHandlers$invoke(ws))
         }
       )
@@ -456,7 +473,7 @@ getResponseContentLength <- function(response, deleteOwnedContent) {
     if (deleteOwnedContent && isTRUE(response$content$owned)) {
       on.exit(unlink(response$content$file, recursive = FALSE, force = FALSE), add = TRUE)
     }
-    file.info(response$content$file)$size
+    file.size(response$content$file)
   } else {
     warning("HEAD request for unexpected content class ", class(response$content)[[1]])
     NULL
